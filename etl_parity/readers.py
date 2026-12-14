@@ -3,6 +3,7 @@ Readers: how to get metadata, counts and rows from one side.
 
     OracleReader   Oracle over JDBC. Oracle only serves rows (and a COUNT / metadata);
                    every comparison happens in Spark.
+    SqlServerReader Microsoft SQL Server over JDBC, the same way.
     TableReader    Databricks / Spark catalog tables (e.g. it_bronze_dev.test_only.fact_sales_src).
 
 Both expose the same methods, so the rest of the framework does not care which one it gets:
@@ -286,5 +287,181 @@ class OracleReader:
         return self._union(sqls), f"single pass (no index on the key), {len(rows):,} keys"
 
 
+# =========================================================================== SQL Server
+SQLSERVER_INT_TYPES = ("int", "bigint", "smallint", "tinyint")
+SQLSERVER_NUM_TYPES = SQLSERVER_INT_TYPES + ("decimal", "numeric", "money", "smallmoney", "float", "real", "bit")
+SQLSERVER_TS_TYPES = ("datetime", "datetime2", "smalldatetime", "datetimeoffset")
+
+
+class SqlServerReader:
+    """
+    Microsoft SQL Server over JDBC (driver com.microsoft.sqlserver.jdbc.SQLServerDriver, part of Databricks Runtime).
+    Like OracleReader: SQL Server only serves rows (and counts / metadata); every comparison happens in Spark.
+      parallel full reads   ranges of the first integer column (MIN / MAX), one Spark task per range
+      key-hash sample       HASHBYTES('MD5', <key text>) inside SQL Server: the same keys on both sides
+      lookups               (only with a Databricks / Oracle other side) batches of key conditions
+    """
+    HASH_BUCKETS = 1_000_000
+
+    def __init__(self, spark: SparkSession, conn: Connection, read_partitions: int = 16):
+        self.spark, self.conn, self.parts = spark, conn, read_partitions
+        self._types: dict[str, dict[str, str]] = {}
+        self._orig: dict[str, str] = {}          # UPPER name -> name as stored (case-sensitive collations)
+
+    # ---- plumbing
+    def _props(self) -> dict:
+        p = {"driver": "com.microsoft.sqlserver.jdbc.SQLServerDriver", "fetchsize": str(self.conn.fetchsize),
+             "user": self.conn.user}
+        pwd = self.conn.secret(self.spark)
+        if pwd:
+            p["password"] = pwd
+        p.update({k: str(v) for k, v in self.conn.properties.items()})
+        return p
+
+    def _schema(self) -> str:
+        return self.conn.schema or "dbo"
+
+    def fq(self, table: str) -> str:
+        return f"[{self._schema()}].[{table}]"
+
+    def q(self, col: str) -> str:
+        return f"[{self._orig.get(col.upper(), col)}]"
+
+    def _sel(self, cols) -> str:
+        return ", ".join(f"{self.q(c)} AS [{c.upper()}]" for c in cols)      # names come back upper case
+
+    def _sql(self, sql: str) -> DataFrame:
+        """One JDBC query = one Spark partition."""
+        df = self.spark.read.jdbc(self.conn.url, f"({sql}) q", properties=self._props())
+        return df.toDF(*[c.upper() for c in df.columns])
+
+    def _union(self, sqls: list[str]) -> DataFrame:
+        return reduce(DataFrame.unionByName, [self._sql(s) for s in sqls])
+
+    # ---- metadata
+    def columns(self, table: str) -> list[ColumnInfo]:
+        rows = self._sql(f"""
+            SELECT COLUMN_NAME AS COLUMN_NAME, DATA_TYPE AS DATA_TYPE, CHARACTER_MAXIMUM_LENGTH AS CHAR_LENGTH,
+                   NUMERIC_PRECISION AS NUM_PRECISION, NUMERIC_SCALE AS NUM_SCALE, IS_NULLABLE AS NULLABLE,
+                   ORDINAL_POSITION AS POS
+            FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = '{self._schema()}' AND TABLE_NAME = '{table}'""").orderBy("POS").collect()
+        if not rows:
+            raise ValueError(f"{self.fq(table)} not found or no access")
+        out = []
+        for r in rows:
+            t = str(r.DATA_TYPE).lower()
+            if t in ("char", "varchar", "nchar", "nvarchar", "binary", "varbinary"):
+                n = r.CHAR_LENGTH
+                t = f"{t}({'max' if n is not None and int(n) < 0 else int(n or 0)})"
+            elif t in ("decimal", "numeric"):
+                t = f"{t}({int(r.NUM_PRECISION)},{int(r.NUM_SCALE or 0)})"
+            out.append(ColumnInfo(str(r.COLUMN_NAME).upper(), t, str(r.NULLABLE).upper() == "YES"))
+            self._orig[str(r.COLUMN_NAME).upper()] = str(r.COLUMN_NAME)
+        self._types[table.upper()] = {c.name: c.type for c in out}
+        return out
+
+    def _type(self, table: str, col: str) -> str:
+        types = self._types.get(table.upper()) or {c.name: c.type for c in self.columns(table)}
+        return (types.get(col.upper()) or "").split("(")[0]
+
+    def count(self, table: str, where: Optional[str]) -> int:
+        return int(self._sql(f"SELECT COUNT_BIG(*) AS CNT FROM {self.fq(table)} WHERE {_and(where)}").first()["CNT"])
+
+    def describe_lookup(self, table, keys) -> str:
+        return "batched key lookup"
+
+    # ---- parallel full reads: ranges of an integer column (each range = one query, one Spark task)
+    def _slices(self, table: str, cols, where, n_rows: Optional[int]) -> list[Optional[str]]:
+        k = self.parts
+        if k <= 1 or not n_rows or n_rows < 50_000:
+            return [None]
+        col = next((c for c in cols if self._type(table, c) in SQLSERVER_INT_TYPES), None)
+        if not col:
+            return [None]
+        r = self._sql(f"SELECT MIN({self.q(col)}) AS LO, MAX({self.q(col)}) AS HI FROM {self.fq(table)} "
+                      f"WHERE {_and(where)}").first()
+        if r["LO"] is None:
+            return [None]
+        lo, hi = int(r["LO"]), int(r["HI"])
+        if hi - lo < k:
+            return [None]
+        step = (hi - lo + 1) // k + 1
+        c = self.q(col)
+        bounds = [lo + i * step for i in range(k)] + [hi + 1]
+        conds = [f"{c} >= {bounds[i]} AND {c} < {bounds[i + 1]}" for i in range(k)]
+        return conds + [f"{c} IS NULL"]
+
+    def read(self, table, cols, where, n_rows=None) -> DataFrame:
+        sel = self._sel(cols)
+        return self._union([f"SELECT {sel} FROM {self.fq(table)} WHERE {_and(where, s)}"
+                            for s in self._slices(table, cols, where, n_rows)])
+
+    # ---- key-hash sample: the same keys on both sides, no lookups
+    def key_text(self, table: str, keys: list[str]) -> str:
+        """The key as one NVARCHAR text, equal for equal keys whatever the column types (int = decimal(9,0),
+        char = varchar after trimming, date = datetime to the second)."""
+        parts = []
+        for k in keys:
+            t, c = self._type(table, k), self.q(k)
+            if t in SQLSERVER_NUM_TYPES:
+                e = f"CAST(CAST({c} AS DECIMAL(38,10)) AS NVARCHAR(60))"
+            elif t == "date":
+                e = f"CONVERT(NVARCHAR(10), {c}, 120) + N' 00:00:00'"
+            elif t in SQLSERVER_TS_TYPES:
+                e = f"CONVERT(NVARCHAR(19), {c}, 120)"
+            else:
+                e = f"NULLIF(LTRIM(RTRIM(CAST({c} AS NVARCHAR(4000)))), N'')"
+            parts.append(f"ISNULL({e}, N'<NULL>')")
+        return " + N'|' + ".join(parts)
+
+    def _bucket(self, table: str, keys: list[str]) -> str:
+        """0 .. HASH_BUCKETS-1 from the first 4 bytes of the MD5 of the key text (unsigned)."""
+        return (f"(CAST(SUBSTRING(HASHBYTES('MD5', {self.key_text(table, keys)}), 1, 4) AS BIGINT) "
+                f"% {self.HASH_BUCKETS})")
+
+    def hash_sample(self, table, cols, where, keys, cut: int, n_rows=None) -> DataFrame:
+        return self.read(table, cols, _and(where, f"{self._bucket(table, keys)} < {int(cut)}"), n_rows)
+
+    def sample(self, table, cols, where, n_rows, fraction, seed, keys=None, ts_truncate=None) -> DataFrame:
+        cut = max(1, int(round(fraction * self.HASH_BUCKETS)))
+        if keys:
+            return self.hash_sample(table, cols, where, keys, cut, n_rows)
+        return self.read(table, cols, _and(where, f"{self._bucket(table, cols)} < {cut}"), n_rows)
+
+    # ---- lookup (other side not SQL Server): batches of key conditions
+    def _literal(self, v, sql_type: str) -> str:
+        if isinstance(v, dt.datetime):
+            return f"CAST('{v:%Y-%m-%d %H:%M:%S.%f}' AS DATETIME2)"
+        if isinstance(v, dt.date):
+            return f"CAST('{v:%Y-%m-%d}' AS DATE)"
+        if isinstance(v, bool):
+            return "1" if v else "0"
+        if isinstance(v, Decimal):
+            return format(v, "f")
+        if isinstance(v, (int, float)):
+            return repr(v)
+        return "N'" + str(v).replace("'", "''") + "'"
+
+    def lookup(self, table, cols, where, keys, keys_df, n_rows=None, ts_truncate=None):
+        rows = keys_df.select(*keys).dropna().distinct().collect()
+        sel, src = self._sel(cols), self.fq(table)
+        if not rows:
+            return self._sql(f"SELECT {sel} FROM {src} WHERE 1 = 0"), "no keys"
+        if len(keys) == 1:
+            k = self.q(keys[0])
+            conds = [f"{k} IN ({', '.join(self._literal(r[keys[0]], '') for r in rows[i:i + IN_LIST_MAX])})"
+                     for i in range(0, len(rows), IN_LIST_MAX)]
+        else:                                   # no tuple IN in SQL Server: OR of AND conditions, 200 keys a query
+            conds = [" OR ".join("(" + " AND ".join(f"{self.q(k)} = {self._literal(r[k], '')}" for k in keys) + ")"
+                                 for r in rows[i:i + 200]) for i in range(0, len(rows), 200)]
+        sqls = [f"SELECT {sel} FROM {src} WHERE {_and(where, c)}" for c in conds]
+        return self._union(sqls), f"batched key lookup, {len(rows):,} keys in {len(sqls)} queries"
+
+
 def make_reader(spark: SparkSession, conn: Connection, read_partitions: int = 16):
-    return OracleReader(spark, conn, read_partitions) if conn.type == "oracle" else TableReader(spark, conn)
+    if conn.type == "oracle":
+        return OracleReader(spark, conn, read_partitions)
+    if conn.type == "sqlserver":
+        return SqlServerReader(spark, conn, read_partitions)
+    return TableReader(spark, conn)

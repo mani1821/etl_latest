@@ -1,0 +1,56 @@
+# =====================================================================================
+# SQL Server-to-SQL Server parity test. Fill every <...> placeholder.
+#
+#   run = run_parity(YAML, env="sqlserver", send_email=False)
+#   displayHTML(run.report_html)
+#
+# Conditions (filter / incremental deltas) run in SQL Server: write them in T-SQL.
+# See notebooks/run_sqlserver.py (passwords, connection check, run, report).
+# =====================================================================================
+
+default_env: sqlserver
+
+environments:
+  sqlserver:
+    source:                                        # existing ETL's output
+      type: sqlserver
+      url: "jdbc:sqlserver://<SOURCE_HOST>:1433;databaseName=<SOURCE_DB_NAME>;encrypt=true;trustServerCertificate=true"
+      user: <SOURCE_USER>
+      schema: <SOURCE_SCHEMA>                      # usually dbo
+      password_env: SRC_DB_PWD                     # set in the notebook: os.environ["SRC_DB_PWD"] = "..."
+      # password: "<SOURCE_PASSWORD>"              # directly in this file (do not commit it to git)
+      # password_secret: {scope: <SCOPE>, key: <KEY>}
+    target:                                        # new ETL's output
+      type: sqlserver
+      url: "jdbc:sqlserver://<TARGET_HOST>:1433;databaseName=<TARGET_DB_NAME>;encrypt=true;trustServerCertificate=true"
+      user: <TARGET_USER>
+      schema: <TARGET_SCHEMA>
+      password_env: TGT_DB_PWD
+      # password: "<TARGET_PASSWORD>"
+      # password_secret: {scope: <SCOPE>, key: <KEY>}
+
+settings:
+  ts_truncate: second
+  row_count_source: live
+  sample_threshold_rows: 500000
+  sample_pct: 10
+  max_sample_rows: 100000
+  read_partitions: 16                # parallel ranges of an integer column for full reads
+  count_tolerance_pct: 0.0
+  row_mismatch_tolerance_pct: 0.0
+  delta_count_tolerance_pct: 0.0
+  delta_key_tolerance_pct: 0.0
+  results_table: it_bronze_dev.test_only.parity_results
+  mismatch_table: it_bronze_dev.test_only.parity_mismatches
+
+tables:
+  - name: <SOURCE_TABLE_NAME>
+    target_name: <TARGET_TABLE_NAME>               # delete the line if the same
+    keys: [<KEY_COL_1>, <KEY_COL_2>]               # [] = whole-row comparison
+    exclude_cols: [<COL_NOT_COMPARED_1>]           # load timestamps, surrogate keys, batch ids
+    # filter: "<T-SQL condition on both sides>"
+    # incremental:                                 # incremental table: rows each run wrote
+    #   source_delta: "<INCR_COL> > CAST('${WM_FROM}' AS DATETIME2) AND <INCR_COL> <= CAST('${WM_TO}' AS DATETIME2)"
+    #   target_delta: "<INCR_COL> > CAST('${WM_FROM}' AS DATETIME2) AND <INCR_COL> <= CAST('${WM_TO}' AS DATETIME2)"
+    #   delta_only: true
+    # history: {id: [<BUSINESS_ID_COL>], version: <VERSION_COL>, hash: <HASH_COL>}

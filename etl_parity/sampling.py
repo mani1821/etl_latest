@@ -67,15 +67,18 @@ def rows_to_compare(src_reader, tgt_reader, spec: TableSpec, cols: list[str], s:
                 f"of {n_src:,} / {n_tgt:,} rows")
         return ComparedRows(a, b, "delta_sample" if delta else "sample", [note])
 
-    from .readers import OracleReader
-    if isinstance(src_reader, OracleReader) and isinstance(tgt_reader, OracleReader):
+    from .readers import OracleReader, SqlServerReader
+    same_db = type(src_reader) is type(tgt_reader) and isinstance(src_reader, (OracleReader, SqlServerReader))
+    if same_db:
         # Oracle on both sides: the same keys on both sides, picked by ORA_HASH of the key text inside Oracle.
         # One parallel scan per side, only the sampled rows travel; no key lookups (huge IN lists are very slow).
         f = min(s.sample_pct / 100.0, s.max_sample_rows / max(n_src, n_tgt, 1))
-        cut = max(1, int(round(f * OracleReader.HASH_BUCKETS)))
+        buckets = src_reader.HASH_BUCKETS
+        cut = max(1, int(round(f * buckets)))
+        how = "in Oracle (ORA_HASH)" if isinstance(src_reader, OracleReader) else "in SQL Server (HASHBYTES)"
         a = src_reader.hash_sample(spec.name, cols, src_where, keys, cut, n_src)
         b = tgt_reader.hash_sample(spec.target_name, cols, tgt_where, keys, cut, n_tgt)
-        note = (f"key-hash sample in Oracle (ORA_HASH): the same {100 * cut / OracleReader.HASH_BUCKETS:g}% of keys "
+        note = (f"key-hash sample {how}: the same {100 * cut / buckets:g}% of keys "
                 f"on both sides of {n_src:,} / {n_tgt:,} rows")
         return ComparedRows(a, b, "delta_sample" if delta else "sample", [note])
 

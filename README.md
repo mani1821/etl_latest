@@ -216,3 +216,20 @@ Validation `history`, always over the whole table (never sampled):
 `run_*` need an `incremental` block (SKIP otherwise). Kinds: new ids = ids whose every version is in the run;
 new versions = newer than every untouched version of the id; older versions = not newer than an untouched version
 (in-place updates of history or late-arriving versions). Example ids go to the mismatch table.
+
+## 3.16.0: SQL Server (`type: sqlserver`)
+
+```yaml
+    source:
+      type: sqlserver
+      url: "jdbc:sqlserver://<host>:1433;databaseName=<db>;encrypt=true;trustServerCertificate=true"
+      user: <user>
+      schema: dbo
+      password_env: SRC_DB_PWD          # or password / password_secret
+```
+
+Works SQL Server-to-SQL Server (and with a Databricks or Oracle other side). Like Oracle, SQL Server only serves rows:
+* parallel full reads: ranges of the first integer column (`read_partitions`)
+* big keyed tables, SQL Server on both sides: the same keys on both sides via `HASHBYTES('MD5', <key text>)` inside
+  SQL Server (key text type-independent: numbers as DECIMAL(38,10), dates to the second, text trimmed)
+* filters / incremental conditions are T-SQL. Template: `configs/sqlserver_test.yaml`, notebook `notebooks/run_sqlserver.py`.

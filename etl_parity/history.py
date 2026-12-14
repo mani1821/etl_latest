@@ -47,7 +47,7 @@ def _where(*conds) -> Optional[str]:
 def per_id(reader, table: str, h, filt: Optional[str], delta: Optional[str], ts_truncate: Optional[str]) -> DataFrame:
     """One row per id: versions, latest version (+ hash), redundant versions, and (with delta) the run's rows by kind."""
     cols = list(dict.fromkeys(h.id + [h.version] + ([h.hash] if h.hash else [])))
-    n = reader.count(table, filt) if hasattr(reader, "_rowid_slices") else None   # Oracle: parallel slices
+    n = reader.count(table, filt) if hasattr(reader, "_props") else None   # JDBC (Oracle / SQL Server): parallel reads
     df = reader.read(table, cols, filt, n)
     types = {f.name: f.dataType for f in df.schema.fields}
     hid = _id(h.id, types, ts_truncate)

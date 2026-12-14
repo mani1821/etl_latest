@@ -18,7 +18,8 @@ import yaml
 class Connection:
     """
     One side of the comparison.
-      type: oracle  -> url, user, schema, password | password_env | password_secret
+      type: oracle     -> url, user, schema, password | password_env | password_secret
+      type: sqlserver  -> url (jdbc:sqlserver://host:1433;databaseName=...), user, schema (default dbo), password...
       type: table   -> name: a template such as "it_bronze_dev.test_only.{table}_src"
     """
     type: str = "oracle"
@@ -36,16 +37,19 @@ class Connection:
 
     def __post_init__(self):
         self.type = self.type.lower()
-        if self.type == "oracle":
-            missing = [f for f in ("url", "user", "schema") if not getattr(self, f)]
+        if self.type in ("mssql", "sql_server"):
+            self.type = "sqlserver"
+        if self.type in ("oracle", "sqlserver"):
+            missing = [f for f in (("url", "user", "schema") if self.type == "oracle" else ("url", "user"))
+                       if not getattr(self, f)]
             if missing:
-                raise ValueError(f"oracle connection needs {missing}")
+                raise ValueError(f"{self.type} connection needs {missing}")
         elif self.type == "table":
             if not self.name or "{table}" not in self.name:
                 raise ValueError('table connection needs name with a {table} placeholder, '
                                  'e.g. "it_bronze_dev.test_only.{table}_src"')
         else:
-            raise ValueError(f"connection type must be 'oracle' or 'table', got {self.type!r}")
+            raise ValueError(f"connection type must be 'oracle', 'sqlserver' or 'table', got {self.type!r}")
 
     def secret(self, spark=None) -> Optional[str]:
         if self.password:
