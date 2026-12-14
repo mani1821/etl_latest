@@ -5,29 +5,24 @@
 #   displayHTML(run.report_html)
 #
 # Conditions (filter / incremental deltas) run in SQL Server: write them in T-SQL.
-# See notebooks/run_sqlserver.py (passwords, connection check, run, report).
+# See notebooks/run_sqlserver.py (connections from a query, connection check, run, report).
 # =====================================================================================
 
 default_env: sqlserver
 
 environments:
   sqlserver:
+    # host, database, user and password come from the notebook (run_parity(..., connections=...), a query);
+    # anything set here is the fallback, the notebook's values win
     source:                                        # existing ETL's output
       type: sqlserver
-      url: "jdbc:sqlserver://<SOURCE_HOST>:1433;databaseName=<SOURCE_DB_NAME>;encrypt=true;trustServerCertificate=true"
-      user: <SOURCE_USER>
-      schema: <SOURCE_SCHEMA>                      # usually dbo
-      password_env: SRC_DB_PWD                     # set in the notebook: os.environ["SRC_DB_PWD"] = "..."
-      # password: "<SOURCE_PASSWORD>"              # directly in this file (do not commit it to git)
-      # password_secret: {scope: <SCOPE>, key: <KEY>}
+      schema: <SOURCE_SCHEMA>                      # usually dbo (or src_schema in the query)
     target:                                        # new ETL's output
       type: sqlserver
-      url: "jdbc:sqlserver://<TARGET_HOST>:1433;databaseName=<TARGET_DB_NAME>;encrypt=true;trustServerCertificate=true"
-      user: <TARGET_USER>
       schema: <TARGET_SCHEMA>
-      password_env: TGT_DB_PWD
-      # password: "<TARGET_PASSWORD>"
-      # password_secret: {scope: <SCOPE>, key: <KEY>}
+    # without the notebook query, set them here instead:
+    #   host: <HOST>, port: 1433, database: <DB_NAME>, user: <USER>, password_env: SRC_DB_PWD
+    #   (or url: "jdbc:sqlserver://<HOST>:1433;databaseName=<DB_NAME>;encrypt=true;trustServerCertificate=true")
 
 settings:
   ts_truncate: second

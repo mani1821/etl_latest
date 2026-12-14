@@ -23,8 +23,11 @@ class Connection:
       type: table   -> name: a template such as "it_bronze_dev.test_only.{table}_src"
     """
     type: str = "oracle"
-    # oracle
+    # oracle / sqlserver: url, or host + database (+ port) and the url is built
     url: Optional[str] = None
+    host: Optional[str] = None
+    port: Optional[int] = None
+    database: Optional[str] = None                # SQL Server database name / Oracle service name
     user: Optional[str] = None
     schema: Optional[str] = None
     password: Optional[str] = None
@@ -39,6 +42,14 @@ class Connection:
         self.type = self.type.lower()
         if self.type in ("mssql", "sql_server"):
             self.type = "sqlserver"
+        if not self.url and self.host:            # build the JDBC url from host + database
+            if not self.database:
+                raise ValueError(f"{self.type} connection with host needs database (database / service name)")
+            if self.type == "sqlserver":
+                self.url = (f"jdbc:sqlserver://{self.host}:{self.port or 1433};databaseName={self.database};"
+                            f"encrypt=true;trustServerCertificate=true")
+            elif self.type == "oracle":
+                self.url = f"jdbc:oracle:thin:@//{self.host}:{self.port or 1521}/{self.database}"
         if self.type in ("oracle", "sqlserver"):
             missing = [f for f in (("url", "user", "schema") if self.type == "oracle" else ("url", "user"))
                        if not getattr(self, f)]
@@ -261,7 +272,49 @@ class RunConfig:
     overrides: Optional[dict] = None      # per-table options on top of table_source ('*' = every table)
 
 
-def load_config(path: str, env: Optional[str] = None) -> RunConfig:
+CONNECTION_ALIASES = {"username": "user", "user_name": "user", "pwd": "password", "db_name": "database",
+                      "dbname": "database", "database_name": "database", "service": "database",
+                      "service_name": "database", "hostname": "host", "server": "host", "jdbc_url": "url"}
+
+
+def connection_dict(values: dict) -> dict:
+    """Connection options from any mapping (e.g. a query row): lower-case names, common aliases
+    (username, pwd, db_name, service_name, jdbc_url, ...) mapped, empty values dropped."""
+    out = {}
+    for k, v in (values or {}).items():
+        if v is None or (isinstance(v, str) and not v.strip()):
+            continue
+        k = str(k).strip().lower()
+        out[CONNECTION_ALIASES.get(k, k)] = v.strip() if isinstance(v, str) else v
+    return out
+
+
+def connections_from(data, source_prefix: str = "src_", target_prefix: str = "tgt_") -> dict:
+    """
+    {"source": {...}, "target": {...}} for run_parity(connections=...) from ONE row with prefixed columns, e.g. a
+    query returning src_host, src_db_name, src_username, src_pwd, tgt_host, ... (a DataFrame, a Row or a dict).
+    Column names are not case-sensitive; aliases as in connection_dict.
+    """
+    if hasattr(data, "first"):                    # a Spark DataFrame
+        rows = data.limit(2).collect()
+        if len(rows) != 1:
+            raise ValueError(f"connections_from needs exactly one row, the query returned {len(rows) or 'no'} rows")
+        data = rows[0]
+    row = data.asDict() if hasattr(data, "asDict") else dict(data)
+    out = {"source": {}, "target": {}}
+    for k, v in row.items():
+        kl = str(k).lower()
+        for side, pre in (("source", source_prefix.lower()), ("target", target_prefix.lower())):
+            if kl.startswith(pre):
+                out[side][kl[len(pre):]] = v
+    if not out["source"] or not out["target"]:
+        raise ValueError(f"no {source_prefix}* / {target_prefix}* columns found in {list(row)}")
+    return {side: connection_dict(d) for side, d in out.items()}
+
+
+def load_config(path: str, env: Optional[str] = None, connections: Optional[dict] = None) -> RunConfig:
+    """connections: {"source": {...}, "target": {...}} merged over the YAML's connections (e.g. host, database, user,
+    password from a query in the notebook): values given here win."""
     with open(path) as fh:
         cfg = yaml.safe_load(fh) or {}
     settings = dict(cfg.get("settings") or {})
@@ -279,9 +332,17 @@ def load_config(path: str, env: Optional[str] = None) -> RunConfig:
         if env:
             raise ValueError(f"environment {env!r} given, but the config has no 'environments:' block")
         src, tgt = cfg.get("source"), cfg.get("target")
+    if connections:
+        unknown = set(connections) - {"source", "target"}
+        if unknown:
+            raise ValueError(f"connections: use the keys source and target, not {sorted(unknown)}")
+        src = {**connection_dict(src or {}), **connection_dict(connections.get("source") or {})}
+        tgt = {**connection_dict(tgt or {}), **connection_dict(connections.get("target") or {})}
     if not (src and tgt):
         raise ValueError(f"config needs a source and a target connection{f' for environment {env}' if env else ''}")
     _check_keys(Settings, settings, "settings")
+    for side, c in (("source", src), ("target", tgt)):
+        _check_keys(Connection, c, f"{side} connection")
     source, target = Connection(**src), Connection(**tgt)
     if source.type != target.type:
         raise ValueError("source and target must be the same type (both oracle or both table)")

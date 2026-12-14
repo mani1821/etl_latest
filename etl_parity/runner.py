@@ -631,7 +631,8 @@ def run_parity(config: str, env: Optional[str] = None, tables: Optional[list] = 
                spark: Optional[SparkSession] = None, summary_style: str = "tree",
                parallel_tables: Optional[int] = None, email_to: Optional[str] = None,
                report_path: Optional[str] = None, send_email: bool = True, label: Optional[str] = None,
-               load_type: Optional[str] = None, table_list=None, counts=None) -> ParityRun:
+               load_type: Optional[str] = None, table_list=None, counts=None,
+               connections: Optional[dict] = None) -> ParityRun:
     """
     Validate the tables in `config` for environment `env`.
 
@@ -653,13 +654,15 @@ def run_parity(config: str, env: Optional[str] = None, tables: Optional[list] = 
     table_list: the tables to validate as a Spark DataFrame built in the notebook (columns table_name,
                 watermark_from, water_mark_to, load_type, incremental_column, key_list); the YAML then gives only
                 settings, table_source options (column names, exclude_cols, ...) and overrides.
+    connections: {"source": {...}, "target": {...}} connection options merged over the YAML's (they win), e.g. from
+                 a query: connections_from(spark.sql("SELECT src_host, src_db_name, src_username, src_pwd, tgt_..."))
     counts: stored source row counts (DataFrame or SQL: table_name, row_count), used when
             settings.row_count_source = counts (default: settings.counts_query); FULL tables compare it with the
             target's COUNT(*), DELTA tables with the target's delta window count.
     """
     started = time.time()
     spark = spark or SparkSession.getActiveSession() or SparkSession.builder.appName("etl_parity").getOrCreate()
-    cfg = load_config(config, env)
+    cfg = load_config(config, env, connections)
     s = cfg.settings
     values = {**os.environ, **{k: str(v) for k, v in (params or {}).items()}}
     src = make_reader(spark, cfg.source, s.read_partitions)

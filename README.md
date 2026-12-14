@@ -233,3 +233,14 @@ Works SQL Server-to-SQL Server (and with a Databricks or Oracle other side). Lik
 * big keyed tables, SQL Server on both sides: the same keys on both sides via `HASHBYTES('MD5', <key text>)` inside
   SQL Server (key text type-independent: numbers as DECIMAL(38,10), dates to the second, text trimmed)
 * filters / incremental conditions are T-SQL. Template: `configs/sqlserver_test.yaml`, notebook `notebooks/run_sqlserver.py`.
+
+## 3.17.0: connections from a query (`connections=`)
+
+```python
+from etl_parity import connections_from, run_parity
+conns = connections_from(spark.sql("SELECT ... AS src_host, ... AS src_db_name, ... AS src_username, ... AS src_pwd, "
+                                   "... AS tgt_host, ... AS tgt_db_name, ... AS tgt_username, ... AS tgt_pwd FROM ..."))
+run = run_parity(YAML, env="sqlserver", connections=conns)
+```
+One row, src_* / tgt_* columns (aliases: username/user, pwd/password, db_name/database/service_name, jdbc_url/url,
+port, schema). Values win over the YAML's connections; host + database build the JDBC url (SQL Server and Oracle).
