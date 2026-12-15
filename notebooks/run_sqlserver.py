@@ -24,6 +24,8 @@ print("etl_parity", etl_parity.__version__, "from", os.path.dirname(etl_parity._
 
 # 2. connections from a query: ONE row with src_* and tgt_* columns, e.g.
 #      src_host, src_db_name, src_username, src_pwd, [src_port, src_schema, src_url]
+#    host may be a named instance (SERVER\INSTANCE); db_name may be left out, then give the database in the
+#    schema: src_schema = 'STG_DPI.dbo' (tables are read as [STG_DPI].[dbo].[<table>])
 #      tgt_host, tgt_db_name, tgt_username, tgt_pwd, [tgt_port, tgt_schema, tgt_url]
 #    (alias your columns to these names; anything given here wins over the YAML)
 #    Do not display() this DataFrame: it holds the passwords.

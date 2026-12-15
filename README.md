@@ -244,3 +244,10 @@ run = run_parity(YAML, env="sqlserver", connections=conns)
 ```
 One row, src_* / tgt_* columns (aliases: username/user, pwd/password, db_name/database/service_name, jdbc_url/url,
 port, schema). Values win over the YAML's connections; host + database build the JDBC url (SQL Server and Oracle).
+
+## 3.17.1: SQL Server named instances, database in the schema
+
+* host `SERVER\INSTANCE` builds `jdbc:sqlserver://;serverName=SERVER\INSTANCE;databaseName=<db>;...` (no port: the
+  instance's port is found by the server; a given port becomes `portNumber=`)
+* db_name is optional; `schema: STG_DPI.dbo` reads `[STG_DPI].[dbo].[<table>]` (metadata from
+  `[STG_DPI].INFORMATION_SCHEMA`), so the connection may stay on master

@@ -318,11 +318,21 @@ class SqlServerReader:
         p.update({k: str(v) for k, v in self.conn.properties.items()})
         return p
 
+    def _db_schema(self) -> tuple:
+        """(database or None, schema). schema: dbo, or STG_DPI.dbo for a table in another database than the
+        connection's (e.g. a url / login on master)."""
+        sch = (self.conn.schema or "dbo").strip().replace("[", "").replace("]", "")
+        if "." in sch:
+            db, sch = sch.rsplit(".", 1)
+            return db, sch or "dbo"
+        return None, sch
+
     def _schema(self) -> str:
-        return self.conn.schema or "dbo"
+        return self._db_schema()[1]
 
     def fq(self, table: str) -> str:
-        return f"[{self._schema()}].[{table}]"
+        db, sch = self._db_schema()
+        return (f"[{db}]." if db else "") + f"[{sch}].[{table}]"
 
     def q(self, col: str) -> str:
         return f"[{self._orig.get(col.upper(), col)}]"
@@ -344,7 +354,7 @@ class SqlServerReader:
             SELECT COLUMN_NAME AS COLUMN_NAME, DATA_TYPE AS DATA_TYPE, CHARACTER_MAXIMUM_LENGTH AS CHAR_LENGTH,
                    NUMERIC_PRECISION AS NUM_PRECISION, NUMERIC_SCALE AS NUM_SCALE, IS_NULLABLE AS NULLABLE,
                    ORDINAL_POSITION AS POS
-            FROM INFORMATION_SCHEMA.COLUMNS
+            FROM {(f"[{self._db_schema()[0]}]." if self._db_schema()[0] else "")}INFORMATION_SCHEMA.COLUMNS
             WHERE TABLE_SCHEMA = '{self._schema()}' AND TABLE_NAME = '{table}'""").orderBy("POS").collect()
         if not rows:
             raise ValueError(f"{self.fq(table)} not found or no access")

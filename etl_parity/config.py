@@ -14,6 +14,20 @@ import yaml
 
 
 # --------------------------------------------------------------------------- connections
+def sqlserver_url(host: str, port=None, database: Optional[str] = None) -> str:
+    """JDBC url for SQL Server. host may be a named instance, SERVER\\INSTANCE: then the instance's port is found by
+    the server (no port unless given). database is optional: without it the login's default database is used, and
+    the tables need a database in their schema (schema: STG_DPI.dbo)."""
+    host = str(host).strip()
+    if "\\" in host:
+        url = f"jdbc:sqlserver://;serverName={host}" + (f";portNumber={int(port)}" if port else "")
+    else:
+        url = f"jdbc:sqlserver://{host}:{int(port) if port else 1433}"
+    if database:
+        url += f";databaseName={str(database).strip()}"
+    return url + ";encrypt=true;trustServerCertificate=true"
+
+
 @dataclass
 class Connection:
     """
@@ -42,12 +56,11 @@ class Connection:
         self.type = self.type.lower()
         if self.type in ("mssql", "sql_server"):
             self.type = "sqlserver"
-        if not self.url and self.host:            # build the JDBC url from host + database
-            if not self.database:
-                raise ValueError(f"{self.type} connection with host needs database (database / service name)")
+        if not self.url and self.host:            # build the JDBC url from host (+ database)
             if self.type == "sqlserver":
-                self.url = (f"jdbc:sqlserver://{self.host}:{self.port or 1433};databaseName={self.database};"
-                            f"encrypt=true;trustServerCertificate=true")
+                self.url = sqlserver_url(self.host, self.port, self.database)
+            elif not self.database:
+                raise ValueError(f"{self.type} connection with host needs database (service name)")
             elif self.type == "oracle":
                 self.url = f"jdbc:oracle:thin:@//{self.host}:{self.port or 1521}/{self.database}"
         if self.type in ("oracle", "sqlserver"):
