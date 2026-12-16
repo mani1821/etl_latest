@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -626,6 +627,33 @@ class TableValidator:
 
 
 # ====================================================================== public entry points
+def error_text(e: BaseException, limit: int = 1000) -> str:
+    """A readable error: for Java errors (Py4JJavaError ...) the root cause, e.g.
+    'SQLServerException: Login failed for user ...', instead of 'An error occurred while calling o563.jdbc'."""
+    text = str(e) or ""
+    if "Py4J" in type(e).__name__ or "An error occurred while calling" in text:
+        jx = getattr(e, "java_exception", None)
+        causes = []
+        try:                                         # walk the Java cause chain: the last one is the root
+            while jx is not None and len(causes) < 10:
+                causes.append(f"{jx.getClass().getSimpleName()}: {jx.getMessage()}")
+                nxt = jx.getCause()
+                jx = None if nxt is None or nxt == jx else nxt
+        except Exception:
+            pass
+        if not causes:                               # no Java object: take 'Caused by' / '...Exception:' lines
+            lines = [l.strip() for l in text.splitlines()
+                     if l.strip().startswith("Caused by") or ("Exception:" in l and not l.strip().startswith("at "))]
+            causes = [re.sub(r"^(?:Caused by:\s*|:\s*)", "", l) for l in lines]
+            causes = [re.sub(r"^(?:[a-z0-9_]+\.)+([A-Z]\w*(?:Exception|Error)\b)", r"\1", c) for c in causes]
+        if causes:
+            root = causes[-1]
+            first = causes[0] if causes[0] != root else ""
+            return (root + (f"  (via {first.split(':')[0]})" if first else ""))[:limit]
+    first = text.splitlines()[0] if text else ""
+    return f"{type(e).__name__}: {first}"[:limit]
+
+
 def run_parity(config: str, env: Optional[str] = None, tables: Optional[list] = None,
                params: Optional[dict] = None, raise_on_fail: bool = False,
                spark: Optional[SparkSession] = None, summary_style: str = "tree",
@@ -695,7 +723,7 @@ def run_parity(config: str, env: Optional[str] = None, tables: Optional[list] = 
         try:
             validator.run(build_spec(tcfg, values, cfg.env))
         except Exception as e:                     # one bad table must not stop the others
-            msg = f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
+            msg = error_text(e)
             rec.rec(name, "run", "run", "ERROR", detail=msg)
             rec.note(name, "run", msg[:200])
         if workers > 1:

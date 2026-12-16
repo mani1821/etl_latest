@@ -15,6 +15,7 @@ import etl_parity
 from etl_parity import connections_from, run_parity
 from etl_parity.config import load_config
 from etl_parity.readers import make_reader
+from etl_parity.runner import error_text
 
 YAML = f"{ROOT}/configs/sqlserver_test.yaml"
 ENV = "sqlserver"
@@ -64,7 +65,7 @@ for side, conn in (("SOURCE", cfg.source), ("TARGET", cfg.target)):
             n = reader.count(table, None)
             print(f"OK    {side}: {reader.fq(table)}: {n:,} rows, {len(cols)} columns")
         except Exception as e:
-            print(f"FAIL  {side}: {conn.user} @ {conn.url}\n      {table}: {str(e).splitlines()[0][:300]}")
+            print(f"FAIL  {side}: {conn.user} @ {conn.url}\n      {table}: {error_text(e)}")
 
 # COMMAND ----------
 
