@@ -251,3 +251,13 @@ port, schema). Values win over the YAML's connections; host + database build the
   instance's port is found by the server; a given port becomes `portNumber=`)
 * db_name is optional; `schema: STG_DPI.dbo` reads `[STG_DPI].[dbo].[<table>]` (metadata from
   `[STG_DPI].INFORMATION_SCHEMA`), so the connection may stay on master
+
+## 3.17.3: switch column profiles / distributions off
+
+```yaml
+settings:
+  profiles: false          # no column_profiles checks
+  distributions: false     # no column_distributions checks
+```
+Per table (in a `tables:` entry or `overrides:`): `profiles: false` / `distributions: false`, or `true` to turn one
+back on for a table when the setting is off.

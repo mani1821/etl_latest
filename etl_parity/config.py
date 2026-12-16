@@ -109,6 +109,7 @@ class Settings:
     delta_count_tolerance_pct: float = 0.0    # |source delta rows - target delta rows| / source delta rows
     delta_key_tolerance_pct: float = 0.0      # (missed + extra keys) / source delta keys
     delta_value_tolerance_pct: Optional[float] = None   # differing rows / matched rows (default: row_mismatch_tolerance_pct)
+    profiles: bool = True                     # column profiles (nulls, distinct, lengths, ...); false = skip them
     # column distributions (text, date, timestamp columns)
     distributions: bool = True                # compare value distributions of text / date / timestamp columns
     distribution_max_categories: int = 1000   # text columns with up to this many distinct values: counts per value;
@@ -203,6 +204,8 @@ class TableSpec:
     history: Optional[History] = None         # history-table checks (see History)
     distribution_tolerance_pct: Optional[float] = None   # overrides the setting for this table
     distribution_tolerance_rows: Optional[int] = None    # overrides the setting for this table
+    profiles: Optional[bool] = None                      # this table only (None = settings.profiles)
+    distributions: Optional[bool] = None                 # this table only (None = settings.distributions)
     # every global tolerance can be set per table under the same name (None = the setting)
     count_tolerance_pct: Optional[float] = None          # row_count, missing_keys / extra_keys
     delta_count_tolerance_pct: Optional[float] = None    # delta_row_count (incremental.count_tolerance_pct wins)

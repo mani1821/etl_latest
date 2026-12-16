@@ -79,6 +79,11 @@ class TableValidator:
         v = getattr(spec, name, None)
         return v if v is not None else getattr(self.s, name)
 
+    def _on(self, spec: TableSpec, name: str) -> bool:
+        """profiles / distributions switched on for this table (table option, else the setting)."""
+        v = getattr(spec, name, None)
+        return bool(getattr(self.s, name) if v is None else v)
+
     def row_tolerance(self, spec: TableSpec) -> float:
         return spec.row_mismatch_tolerance_pct if spec.row_mismatch_tolerance_pct is not None \
             else self.s.row_mismatch_tolerance_pct
@@ -289,19 +294,22 @@ class TableValidator:
 
             # 4. column profiles: non-key columns, rows whose key exists on both sides
             #    (missing / extra rows are already reported above; here we compare value distributions)
+            if not (self._on(spec, "profiles") or self._on(spec, "distributions")):
+                return
             common = src_df.select(*spec.keys).distinct().join(tgt_df.select(*spec.keys).distinct(), spec.keys)
             if r.dup_keys_df is not None:                # same rows as the value comparison
                 common = common.join(r.dup_keys_df, spec.keys, "left_anti")
             src_p, tgt_p = src_df.join(common, spec.keys, "left_semi"), tgt_df.join(common, spec.keys, "left_semi")
-            diffs = compare_profiles(src_p, tgt_p, non_keys, spec.num_tolerance, r.within_tolerance)
-            bad_status = "WARN" if self.row_tolerance(spec) > 0 else "FAIL"
-            for c, d in diffs.items():
-                self.rec.rec(t, "column_profiles", f"profile:{c}", bad_status if d else "PASS",
-                             detail="; ".join(d), scope=scope)
-            bad = {c: d for c, d in diffs.items() if d}
-            self.rec.note(t, "column_profiles", "; ".join(f"{c} {d[0]}" + (" ..." if len(d) > 1 else "")
-                                                          for c, d in list(bad.items())[:4])
-                          + (f"; +{len(bad) - 4} more columns" if len(bad) > 4 else ""))
+            if self._on(spec, "profiles"):
+                diffs = compare_profiles(src_p, tgt_p, non_keys, spec.num_tolerance, r.within_tolerance)
+                bad_status = "WARN" if self.row_tolerance(spec) > 0 else "FAIL"
+                for c, d in diffs.items():
+                    self.rec.rec(t, "column_profiles", f"profile:{c}", bad_status if d else "PASS",
+                                 detail="; ".join(d), scope=scope)
+                bad = {c: d for c, d in diffs.items() if d}
+                self.rec.note(t, "column_profiles", "; ".join(f"{c} {d[0]}" + (" ..." if len(d) > 1 else "")
+                                                              for c, d in list(bad.items())[:4])
+                              + (f"; +{len(bad) - 4} more columns" if len(bad) > 4 else ""))
             self._record_distributions(spec, scope, src_p, tgt_p, non_keys)
         finally:
             try_unpersist(src_df, tgt_df)
@@ -362,7 +370,7 @@ class TableValidator:
         """distribution:<COL> per text / date / timestamp column: row counts per value / length / day / month / hour.
         rows_from (tables without keys): (source rows, target rows) to take example whole rows from for every failing
         column - kind distribution_rows in the mismatch table."""
-        if not self.s.distributions:
+        if not self._on(spec, "distributions"):
             return
         t, V = spec.name, "column_distributions"
         tol = spec.distribution_tolerance_pct if spec.distribution_tolerance_pct is not None \
@@ -574,15 +582,16 @@ class TableValidator:
             self.rec.note(t, V, note)
 
             # 4. column profiles over all compared rows (no pairing possible without keys)
-            diffs = compare_profiles(src_df, tgt_df, cols, spec.num_tolerance)
-            bad_status = "WARN" if self.row_tolerance(spec) > 0 else "FAIL"
-            for c, d in diffs.items():
-                self.rec.rec(t, "column_profiles", f"profile:{c}", bad_status if d else "PASS",
-                             detail="; ".join(d), scope=scope)
-            bad_cols = {c: d for c, d in diffs.items() if d}
-            self.rec.note(t, "column_profiles", "; ".join(f"{c} {d[0]}" + (" ..." if len(d) > 1 else "")
-                                                          for c, d in list(bad_cols.items())[:4])
-                          + (f"; +{len(bad_cols) - 4} more columns" if len(bad_cols) > 4 else ""))
+            if self._on(spec, "profiles"):
+                diffs = compare_profiles(src_df, tgt_df, cols, spec.num_tolerance)
+                bad_status = "WARN" if self.row_tolerance(spec) > 0 else "FAIL"
+                for c, d in diffs.items():
+                    self.rec.rec(t, "column_profiles", f"profile:{c}", bad_status if d else "PASS",
+                                 detail="; ".join(d), scope=scope)
+                bad_cols = {c: d for c, d in diffs.items() if d}
+                self.rec.note(t, "column_profiles", "; ".join(f"{c} {d[0]}" + (" ..." if len(d) > 1 else "")
+                                                              for c, d in list(bad_cols.items())[:4])
+                              + (f"; +{len(bad_cols) - 4} more columns" if len(bad_cols) > 4 else ""))
             rows_from = (fp["detail_src"], fp["detail_tgt"]) if fp and fp.get("detail_src") is not None else \
                 (src_df, tgt_df)
             self._record_distributions(spec, scope, src_df, tgt_df, cols, rows_from=rows_from)
